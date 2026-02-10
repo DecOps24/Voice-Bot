@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Title</title>
+</head>
+<body>
+
+<button id="start">Start Call</button>
+<button id="stop">End Call</button>
+
+<script>
+    let socket = new WebSocket('ws://' + window.location.host + '/ws/audio/');
+    let mediaRecorder;
+
+    document.getElementById('start').onclick = async () => {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+        // Check for supported mime types for best latency
+        mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
+
+        mediaRecorder.ondataavailable = (event) => {
+            if (event.data.size > 0 && socket.readyState === WebSocket.OPEN) {
+                socket.send(event.data);
+            }
+        };
+
+        // Low latency: Send data every 100 milliseconds
+        mediaRecorder.start(100);
+    };
+
+    document.getElementById('stop').onclick = () => {
+        mediaRecorder.stop();
+        socket.close();
+    };
+</script>
+
+
+
+
+</body>
+</html>
