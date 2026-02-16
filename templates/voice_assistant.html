@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gemini Voice Assistant</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+
+        .container {
+            background: white;
+            border-radius: 20px;
+            padding: 40px;
+            max-width: 600px;
+            width: 100%;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+        }
+
+        h1 {
+            text-align: center;
+            color: #333;
+            margin-bottom: 10px;
+            font-size: 28px;
+        }
+
+        .subtitle {
+            text-align: center;
+            color: #666;
+            margin-bottom: 30px;
+            font-size: 14px;
+        }
+
+        .status {
+            text-align: center;
+            padding: 15px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+            font-weight: 500;
+        }
+
+        .status.disconnected {
+            background: #fee;
+            color: #c33;
+        }
+
+        .status.connected {
+            background: #efe;
+            color: #3c3;
+        }
+
+        .status.recording {
+            background: #ffeaa7;
+            color: #d63031;
+            animation: pulse 1.5s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.7; }
+        }
+
+        .controls {
+            display: flex;
+            gap: 15px;
+            justify-content: center;
+            margin-bottom: 30px;
+        }
+
+        button {
+            padding: 15px 30px;
+            font-size: 16px;
+            border: none;
+            border-radius: 10px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .btn-connect {
+            background: #667eea;
+            color: white;
+        }
+
+        .btn-connect:hover:not(:disabled) {
+            background: #5568d3;
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(102, 126, 234, 0.4);
+        }
+
+        .btn-disconnect {
+            background: #d63031;
+            color: white;
+        }
+
+        .btn-disconnect:hover:not(:disabled) {
+            background: #c0392b;
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(214, 48, 49, 0.4);
+        }
+
+        .info {
+            background: #f8f9fa;
+            padding: 20px;
+            border-radius: 10px;
+            margin-top: 20px;
+        }
+
+        .info h3 {
+            color: #333;
+            margin-bottom: 10px;
+            font-size: 16px;
+        }
+
+        .info ul {
+            margin-left: 20px;
+            color: #666;
+            font-size: 14px;
+            line-height: 1.8;
+        }
+
+        .visualizer {
+            height: 100px;
+            background: #f0f0f0;
+            border-radius: 10px;
+            margin-bottom: 20px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .visualizer canvas {
+            width: 100%;
+            height: 100%;
+        }
+
+        .log {
+            margin-top: 20px;
+            padding: 15px;
+            background: #f8f9fa;
+            border-radius: 10px;
+            max-height: 200px;
+            overflow-y: auto;
+            font-family: monospace;
+            font-size: 12px;
+            color: #666;
+        }
+
+        .log-entry {
+            margin-bottom: 5px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎙️ Gemini Voice Assistant</h1>
+        <p class="subtitle">Medical Insurance Helper</p>
+
+        <div id="status" class="status disconnected">
+            ⚫ Disconnected
+        </div>
+
+        <div class="visualizer">
+            <canvas id="visualizer"></canvas>
+        </div>
+
+        <div class="controls">
+            <button id="connectBtn" class="btn-connect">Connect</button>
+            <button id="disconnectBtn" class="btn-disconnect" disabled>Disconnect</button>
+        </div>
+
+        <div class="info">
+            <h3>📋 Instructions:</h3>
+            <ul>
+                <li>Click "Connect" to start the voice assistant</li>
+                <li>Speak into your microphone to ask questions</li>
+                <li>The assistant will respond with voice</li>
+                <li>Make sure your microphone is enabled</li>
+            </ul>
+        </div>
+
+        <div id="log" class="log"></div>
+    </div>
+
+    <script>
+        let websocket = null;
+        let audioContext = null;
+        let microphone = null;
+        let processor = null;
+        let audioOutputContext = null;
+        let isConnected = false;
+
+        const connectBtn = document.getElementById('connectBtn');
+        const disconnectBtn = document.getElementById('disconnectBtn');
+        const statusDiv = document.getElementById('status');
+        const logDiv = document.getElementById('log');
+        const visualizerCanvas = document.getElementById('visualizer');
+        const visualizerCtx = visualizerCanvas.getContext('2d');
+
+        // Set canvas size
+        visualizerCanvas.width = visualizerCanvas.offsetWidth;
+        visualizerCanvas.height = visualizerCanvas.offsetHeight;
+
+        function log(message) {
+            const entry = document.createElement('div');
+            entry.className = 'log-entry';
+            entry.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
+            logDiv.appendChild(entry);
+            logDiv.scrollTop = logDiv.scrollHeight;
+        }
+
+        function updateStatus(status, text) {
+            statusDiv.className = `status ${status}`;
+            statusDiv.textContent = text;
+        }
+
+        // PCM Processor for converting Float32 to Int16 PCM
+        class PCMProcessor extends AudioWorkletProcessor {
+            process(inputs, outputs, parameters) {
+                const input = inputs[0];
+                if (input.length > 0) {
+                    const samples = input[0];
+                    const pcm16 = new Int16Array(samples.length);
+                    
+                    for (let i = 0; i < samples.length; i++) {
+                        const s = Math.max(-1, Math.min(1, samples[i]));
+                        pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+                    }
+                    
+                    this.port.postMessage(pcm16.buffer);
+                }
+                return true;
+            }
+        }
+
+        async function setupAudio() {
+            // Create AudioContext for input (16kHz for Gemini)
+            audioContext = new AudioContext({ sampleRate: 16000 });
+            
+            // Create AudioContext for output (24kHz from Gemini)
+            audioOutputContext = new AudioContext({ sampleRate: 24000 });
+            
+            log('Requesting microphone access...');
+            
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ 
+                    audio: {
+                        channelCount: 1,
+                        sampleRate: 16000,
+                        echoCancellation: true,
+                        noiseSuppression: true,
+                        autoGainControl: true
+                    } 
+                });
+                
+                log('Microphone access granted');
+                
+                microphone = audioContext.createMediaStreamSource(stream);
+                
+                // Create ScriptProcessor (deprecated but widely supported)
+                // Buffer size: 4096 samples
+                processor = audioContext.createScriptProcessor(4096, 1, 1);
+                
+                processor.onaudioprocess = (e) => {
+                    if (!websocket || websocket.readyState !== WebSocket.OPEN) return;
+                    
+                    const inputData = e.inputBuffer.getChannelData(0);
+                    
+                    // Convert Float32 to Int16 PCM
+                    const pcm16 = new Int16Array(inputData.length);
+                    for (let i = 0; i < inputData.length; i++) {
+                        const s = Math.max(-1, Math.min(1, inputData[i]));
+                        pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+                    }
+                    
+                    // Send to WebSocket as binary
+                    websocket.send(pcm16.buffer);
+                    
+                    // Update visualizer
+                    drawWaveform(inputData);
+                };
+                
+                microphone.connect(processor);
+                processor.connect(audioContext.destination);
+                
+                return true;
+            } catch (err) {
+                log(`Error accessing microphone: ${err.message}`);
+                alert('Please allow microphone access to use this application.');
+                return false;
+            }
+        }
+
+        function drawWaveform(data) {
+            visualizerCtx.fillStyle = '#f0f0f0';
+            visualizerCtx.fillRect(0, 0, visualizerCanvas.width, visualizerCanvas.height);
+            
+            visualizerCtx.lineWidth = 2;
+            visualizerCtx.strokeStyle = '#667eea';
+            visualizerCtx.beginPath();
+            
+            const sliceWidth = visualizerCanvas.width / data.length;
+            let x = 0;
+            
+            for (let i = 0; i < data.length; i++) {
+                const v = data[i];
+                const y = (v + 1) / 2 * visualizerCanvas.height;
+                
+                if (i === 0) {
+                    visualizerCtx.moveTo(x, y);
+                } else {
+                    visualizerCtx.lineTo(x, y);
+                }
+                
+                x += sliceWidth;
+            }
+            
+            visualizerCtx.stroke();
+        }
+
+        async function connect() {
+            if (isConnected) return;
+            
+            log('Initializing audio...');
+            const audioReady = await setupAudio();
+            if (!audioReady) return;
+            
+            log('Connecting to WebSocket...');
+            updateStatus('connecting', '🔄 Connecting...');
+            
+            // Update this URL to match your Django server
+            websocket = new WebSocket('ws://localhost:8000/ws/audio/');
+            
+            websocket.binaryType = 'arraybuffer';
+            
+            websocket.onopen = () => {
+                log('WebSocket connected');
+                isConnected = true;
+                updateStatus('recording', '🔴 Recording - Speak now!');
+                connectBtn.disabled = true;
+                disconnectBtn.disabled = false;
+            };
+            
+            websocket.onmessage = async (event) => {
+                if (event.data instanceof ArrayBuffer) {
+                    // Received audio from Gemini (24kHz PCM)
+                    log(`Received ${event.data.byteLength} bytes of audio`);
+                    
+                    // Convert Int16 PCM to Float32 for Web Audio API
+                    const pcm16 = new Int16Array(event.data);
+                    const float32 = new Float32Array(pcm16.length);
+                    
+                    for (let i = 0; i < pcm16.length; i++) {
+                        float32[i] = pcm16[i] / (pcm16[i] < 0 ? 0x8000 : 0x7FFF);
+                    }
+                    
+                    // Create audio buffer and play
+                    const audioBuffer = audioOutputContext.createBuffer(1, float32.length, 24000);
+                    audioBuffer.getChannelData(0).set(float32);
+                    
+                    const source = audioOutputContext.createBufferSource();
+                    source.buffer = audioBuffer;
+                    source.connect(audioOutputContext.destination);
+                    source.start();
+                }
+            };
+            
+            websocket.onerror = (error) => {
+                log(`WebSocket error: ${error}`);
+                updateStatus('disconnected', '⚠️ Connection Error');
+            };
+            
+            websocket.onclose = () => {
+                log('WebSocket disconnected');
+                cleanup();
+            };
+        }
+
+        function disconnect() {
+            if (websocket) {
+                websocket.close();
+            }
+            cleanup();
+        }
+
+        function cleanup() {
+            isConnected = false;
+            updateStatus('disconnected', '⚫ Disconnected');
+            connectBtn.disabled = false;
+            disconnectBtn.disabled = true;
+            
+            if (processor) {
+                processor.disconnect();
+                processor = null;
+            }
+            
+            if (microphone) {
+                microphone.disconnect();
+                microphone.mediaStream.getTracks().forEach(track => track.stop());
+                microphone = null;
+            }
+            
+            if (audioContext) {
+                audioContext.close();
+                audioContext = null;
+            }
+            
+            if (audioOutputContext) {
+                audioOutputContext.close();
+                audioOutputContext = null;
+            }
+            
+            log('Cleaned up audio resources');
+        }
+
+        connectBtn.addEventListener('click', connect);
+        disconnectBtn.addEventListener('click', disconnect);
+
+        // Cleanup on page unload
+        window.addEventListener('beforeunload', cleanup);
+
+        log('Application ready');
+    </script>
+</body>
+</html>

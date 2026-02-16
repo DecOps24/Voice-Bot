@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Audio Test</title>
+</head>
+<body>
+
+<h1>Browser Audio Test</h1>
+<button id="testBeep">Test Beep Sound</button>
+<p id="status">Click the button to test if your browser can play audio</p>
+
+<script>
+    document.getElementById('testBeep').onclick = function() {
+        console.log("Testing audio...");
+        document.getElementById('status').innerText = "Playing test beep...";
+        
+        // Create a simple beep sound
+        const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        const oscillator = audioContext.createOscillator();
+        const gainNode = audioContext.createGain();
+        
+        oscillator.connect(gainNode);
+        gainNode.connect(audioContext.destination);
+        
+        oscillator.frequency.value = 440; // A4 note
+        gainNode.gain.value = 0.3; // 30% volume
+        
+        oscillator.start();
+        setTimeout(() => {
+            oscillator.stop();
+            document.getElementById('status').innerText = "Beep complete! Did you hear it?";
+            console.log("Beep complete");
+        }, 500);
+    };
+</script>
+
+</body>
+</html>

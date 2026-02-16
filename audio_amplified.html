@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Voice Call (Amplified)</title>
+</head>
+<body>
+
+<button id="start">Start Call</button>
+<button id="stop">End Call</button>
+
+<p id="status">Status: Idle</p>
+<p>Volume: <input type="range" id="volumeControl" min="1" max="10" value="3" step="0.5"> <span id="volumeValue">3x</span></p>
+
+<script>
+    let socket;
+    let audioContext;
+    let processor;
+    let inputSource;
+    let nextStartTime = 0;
+    let volumeMultiplier = 3; // Default 3x amplification
+
+    const SAMPLE_RATE = 16000;
+    const BUFFER_SIZE = 4096;
+
+    // Update volume multiplier when slider changes
+    document.getElementById('volumeControl').oninput = function() {
+        volumeMultiplier = parseFloat(this.value);
+        document.getElementById('volumeValue').innerText = volumeMultiplier + 'x';
+        console.log(`Volume set to ${volumeMultiplier}x`);
+    };
+
+    async function initWebSocket() {
+        socket = new WebSocket('ws://' + window.location.host + '/ws/audio/');
+        socket.binaryType = 'arraybuffer';
+
+        socket.onopen = () => {
+            console.log("✅ WebSocket connected");
+            document.getElementById('status').innerText = "Status: Connected";
+        };
+
+        socket.onmessage = async (event) => {
+            console.log(`🔊 Received audio chunk: ${event.data.byteLength} bytes`);
+            
+            if (event.data.byteLength === 0) {
+                console.warn("⚠️ Received empty audio chunk");
+                return;
+            }
+            
+            playAudioChunk(event.data);
+        };
+
+        socket.onerror = (error) => {
+            console.error("❌ WebSocket error:", error);
+        };
+
+        socket.onclose = () => {
+            console.log("❌ WebSocket disconnected");
+            document.getElementById('status').innerText = "Status: Disconnected";
+        };
+    }
+
+    async function startRecording() {
+        console.log("🎬 Starting recording...");
+        
+        if (!socket || socket.readyState !== WebSocket.OPEN) {
+            await initWebSocket();
+            await new Promise(resolve => {
+                const checkConnection = setInterval(() => {
+                    if (socket.readyState === WebSocket.OPEN) {
+                        clearInterval(checkConnection);
+                        resolve();
+                    }
+                }, 100);
+            });
+        }
+
+        audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: SAMPLE_RATE });
+        
+        if (audioContext.state === 'suspended') {
+            await audioContext.resume();
+            console.log("✅ AudioContext resumed");
+        }
+        
+        console.log(`✅ AudioContext initialized: ${audioContext.state} @ ${audioContext.sampleRate}Hz`);
+        
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ 
+                audio: { 
+                    channelCount: 1, 
+                    sampleRate: SAMPLE_RATE,
+                    echoCancellation: true,
+                    noiseSuppression: true
+                } 
+            });
+            console.log("✅ Microphone access granted");
+            
+            inputSource = audioContext.createMediaStreamSource(stream);
+            processor = audioContext.createScriptProcessor(BUFFER_SIZE, 1, 1);
+
+            let sentCount = 0;
+            processor.onaudioprocess = (e) => {
+                if (socket.readyState === WebSocket.OPEN) {
+                    const inputData = e.inputBuffer.getChannelData(0);
+                    const pcm16 = convertFloat32ToInt16(inputData);
+                    socket.send(pcm16);
+                    sentCount++;
+                    
+                    if (sentCount % 50 === 0) {
+                        console.log(`📤 Sent ${sentCount} audio chunks to server`);
+                    }
+                }
+            };
+
+            inputSource.connect(processor);
+            processor.connect(audioContext.destination);
+            
+            console.log("✅ Recording started");
+            document.getElementById('status').innerText = "Status: Recording...";
+        } catch (error) {
+            console.error("❌ Microphone error:", error);
+            document.getElementById('status').innerText = "Status: Microphone Error";
+        }
+    }
+
+    function stopRecording() {
+        console.log("⏹️ Stopping recording...");
+        
+        if (processor) {
+            processor.disconnect();
+            inputSource.disconnect();
+            processor = null;
+            inputSource = null;
+        }
+        
+        if (socket) {
+            socket.close();
+        }
+        
+        document.getElementById('status').innerText = "Status: Stopped";
+    }
+
+    function convertFloat32ToInt16(float32Array) {
+        const int16Array = new Int16Array(float32Array.length);
+        for (let i = 0; i < float32Array.length; i++) {
+            let s = Math.max(-1, Math.min(1, float32Array[i]));
+            int16Array[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+        }
+        return int16Array.buffer;
+    }
+
+    function playAudioChunk(arrayBuffer) {
+        try {
+            // Initialize or resume audio context for playback
+            if (!audioContext || audioContext.sampleRate !== 24000) {
+                console.log("🔧 Creating playback AudioContext at 24kHz");
+                audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+            }
+            
+            if (audioContext.state === 'suspended') {
+                audioContext.resume();
+                console.log("▶️ Resumed AudioContext for playback");
+            }
+
+            // Convert Int16 PCM to Float32 WITH AMPLIFICATION
+            const float32Data = new Float32Array(arrayBuffer.byteLength / 2);
+            const dataView = new DataView(arrayBuffer);
+            
+            let maxSample = 0;
+            for (let i = 0; i < float32Data.length; i++) {
+                let sample = dataView.getInt16(i * 2, true) / 32768.0;
+                // Apply volume multiplier
+                sample = sample * volumeMultiplier;
+                // Clamp to prevent distortion
+                sample = Math.max(-1, Math.min(1, sample));
+                float32Data[i] = sample;
+                maxSample = Math.max(maxSample, Math.abs(sample));
+            }
+            
+            // Log loudness every 10 chunks
+            if (Math.random() < 0.1) {
+                console.log(`🎚️ Audio amplitude: ${(maxSample * 100).toFixed(1)}% (volume: ${volumeMultiplier}x)`);
+            }
+
+            // Create audio buffer
+            const audioBuffer = audioContext.createBuffer(1, float32Data.length, 24000);
+            audioBuffer.getChannelData(0).set(float32Data);
+
+            const source = audioContext.createBufferSource();
+            source.buffer = audioBuffer;
+            source.connect(audioContext.destination);
+
+            // Schedule playback
+            const now = audioContext.currentTime;
+            if (nextStartTime < now) {
+                nextStartTime = now + 0.05;
+            }
+            
+            source.start(nextStartTime);
+            nextStartTime += audioBuffer.duration;
+        } catch (error) {
+            console.error("❌ Playback error:", error);
+        }
+    }
+
+    document.getElementById('start').onclick = startRecording;
+    document.getElementById('stop').onclick = stopRecording;
+    
+    initWebSocket();
+</script>
+
+</body>
+</html>

@@ -2,41 +2,197 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Title</title>
+    <title>Voice Call (Amplified & Low Latency)</title>
+    <style>
+        body { font-family: sans-serif; padding: 20px; }
+        button { padding: 10px 20px; font-size: 16px; margin-right: 10px; cursor: pointer; }
+        #vad-indicator { display: inline-block; width: 15px; height: 15px; border-radius: 50%; background-color: gray; margin-left: 10px; vertical-align: middle; }
+        .speaking { background-color: #4CAF50 !important; box-shadow: 0 0 10px #4CAF50; }
+    </style>
 </head>
 <body>
 
 <button id="start">Start Call</button>
 <button id="stop">End Call</button>
+<div id="vad-indicator" title="Turns green when you speak"></div>
+
+<p id="status">Status: Idle</p>
+<p>Volume: <input type="range" id="volumeControl" min="1" max="10" value="3" step="0.5"> <span id="volumeValue">3x</span></p>
 
 <script>
-    let socket = new WebSocket('ws://' + window.location.host + '/ws/audio/');
-    let mediaRecorder;
+    let socket;
+    let recordContext; // Dedicated to microphone input
+    let playContext;   // Dedicated to speaker output
+    let processor;
+    let inputSource;
+    let nextStartTime = 0;
+    let volumeMultiplier = 3;
 
-    document.getElementById('start').onclick = async () => {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    // VAD (Voice Activity Detection) variables
+    let silenceFrames = 0;
+    let isSpeaking = false;
+    const SILENCE_THRESHOLD = 0.015; // Adjust this if your mic is very noisy (e.g., 0.02)
+    const SILENCE_DURATION = 35;     // Number of frames (~1.5 to 2 seconds of silence) before turn ends
 
-        // Check for supported mime types for best latency
-        mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
+    document.getElementById('volumeControl').oninput = function() {
+        volumeMultiplier = parseFloat(this.value);
+        document.getElementById('volumeValue').innerText = volumeMultiplier + 'x';
+    };
 
-        mediaRecorder.ondataavailable = (event) => {
-            if (event.data.size > 0 && socket.readyState === WebSocket.OPEN) {
-                socket.send(event.data);
+    async function initWebSocket() {
+        socket = new WebSocket('ws://' + window.location.host + '/ws/audio/');
+        socket.binaryType = 'arraybuffer';
+
+        socket.onopen = () => {
+            console.log("✅ WebSocket connected");
+            document.getElementById('status').innerText = "Status: Connected";
+        };
+
+        socket.onmessage = async (event) => {
+            if (event.data.byteLength > 0) {
+                playAudioChunk(event.data);
             }
         };
 
-        // Low latency: Send data every 100 milliseconds
-        mediaRecorder.start(100);
-    };
+        socket.onerror = (error) => console.error("❌ WebSocket error:", error);
+        socket.onclose = () => {
+            console.log("❌ WebSocket disconnected");
+            document.getElementById('status').innerText = "Status: Disconnected";
+        };
+    }
 
-    document.getElementById('stop').onclick = () => {
-        mediaRecorder.stop();
-        socket.close();
-    };
+    async function startRecording() {
+        console.log("🎬 Starting recording...");
+        
+        if (!socket || socket.readyState !== WebSocket.OPEN) {
+            await initWebSocket();
+            await new Promise(resolve => {
+                const checkConnection = setInterval(() => {
+                    if (socket.readyState === WebSocket.OPEN) {
+                        clearInterval(checkConnection);
+                        resolve();
+                    }
+                }, 100);
+            });
+        }
+
+        // Initialize separate Record Context
+        recordContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+        if (recordContext.state === 'suspended') await recordContext.resume();
+        
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia({ 
+                audio: { 
+                    channelCount: 1, 
+                    sampleRate: 16000,
+                    echoCancellation: true,
+                    noiseSuppression: true
+                } 
+            });
+            
+            inputSource = recordContext.createMediaStreamSource(stream);
+            processor = recordContext.createScriptProcessor(1024, 1, 1);
+
+            let sentCount = 0;
+            const vadIndicator = document.getElementById('vad-indicator');
+
+            processor.onaudioprocess = (e) => {
+                if (socket.readyState === WebSocket.OPEN) {
+                    const inputData = e.inputBuffer.getChannelData(0);
+                    
+                    // Convert and send immediately
+                    const pcm16 = convertFloat32ToInt16(inputData);
+                    if (pcm16.byteLength > 0) {
+                        socket.send(pcm16);
+                    }
+
+                    // Visual feedback only
+                    let sum = 0;
+                    for (let i = 0; i < inputData.length; i++) sum += Math.abs(inputData[i]);
+                    let avgVolume = sum / inputData.length;
+                    if (avgVolume > 0.01) {
+                        document.getElementById('vad-indicator').classList.add('speaking');
+                    } else {
+                        document.getElementById('vad-indicator').classList.remove('speaking');
+                    }
+                }
+            };
+
+            inputSource.connect(processor);
+            processor.connect(recordContext.destination);
+            document.getElementById('status').innerText = "Status: Recording...";
+        } catch (error) {
+            console.error("❌ Microphone error:", error);
+            document.getElementById('status').innerText = "Status: Microphone Error";
+        }
+    }
+
+    function stopRecording() {
+        if (processor) {
+            processor.disconnect();
+            inputSource.disconnect();
+            processor = null;
+            inputSource = null;
+        }
+        if (recordContext) recordContext.close();
+        if (playContext) playContext.close();
+        if (socket) socket.close();
+        
+        document.getElementById('vad-indicator').classList.remove('speaking');
+        document.getElementById('status').innerText = "Status: Stopped";
+    }
+
+    function convertFloat32ToInt16(float32Array) {
+        const int16Array = new Int16Array(float32Array.length);
+        for (let i = 0; i < float32Array.length; i++) {
+            let s = Math.max(-1, Math.min(1, float32Array[i]));
+            int16Array[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+        }
+        return int16Array.buffer;
+    }
+
+    function playAudioChunk(arrayBuffer) {
+        try {
+            // Initialize separate Play Context if it doesn't exist
+            if (!playContext) {
+                playContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+            }
+            if (playContext.state === 'suspended') {
+                playContext.resume();
+            }
+
+            const float32Data = new Float32Array(arrayBuffer.byteLength / 2);
+            const dataView = new DataView(arrayBuffer);
+            
+            for (let i = 0; i < float32Data.length; i++) {
+                let sample = dataView.getInt16(i * 2, true) / 32768.0;
+                sample = sample * volumeMultiplier;
+                sample = Math.max(-1, Math.min(1, sample)); // Clamp
+                float32Data[i] = sample;
+            }
+            
+            const audioBuffer = playContext.createBuffer(1, float32Data.length, 24000);
+            audioBuffer.getChannelData(0).set(float32Data);
+
+            const source = playContext.createBufferSource();
+            source.buffer = audioBuffer;
+            source.connect(playContext.destination);
+
+            const now = playContext.currentTime;
+            if (nextStartTime < now) {
+                nextStartTime = now + 0.05;
+            }
+            
+            source.start(nextStartTime);
+            nextStartTime += audioBuffer.duration;
+        } catch (error) {
+            console.error("❌ Playback error:", error);
+        }
+    }
+
+    document.getElementById('start').onclick = startRecording;
+    document.getElementById('stop').onclick = stopRecording;
 </script>
-
-
-
 
 </body>
 </html>
